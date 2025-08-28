@@ -1,0 +1,93 @@
+import allel
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+from matplotlib.patches import Rectangle
+
+# --- 1. VCF の読み込み ---
+vcf_file = "example.vcf"
+callset = allel.read_vcf(
+    vcf_file,
+    fields=['calldata/GT', 'variants/POS', 'variants/CHROM']
+)
+gt = allel.GenotypeArray(callset['calldata/GT'])  # shape (n_variants, n_samples, ploidy)
+pos = np.array(callset['variants/POS']).flatten()
+chrom = np.array(callset['variants/CHROM']).flatten()
+
+# --- 2. 染色体・位置でフィルタ ---
+chrom_target = '1'
+start_pos = 1000
+end_pos   = 3000
+idx = np.where((chrom == chrom_target) & (pos >= start_pos) & (pos <= end_pos))[0]
+
+if len(idx) > 50:
+    idx = idx[:50]
+
+# --- 3. SNP axis=0 に適用 ---
+geno_subset = gt[idx, :, :].to_n_alt()  # shape (n_selected_snps, n_samples)
+
+# --- 4. LD (r²) 計算 ---
+# np.corrcoef で安定して 2次元 r² 行列を作る
+geno_float = geno_subset.astype(float)
+r2 = np.corrcoef(geno_float) ** 2  # shape (n_selected_snps, n_selected_snps)
+
+# --- 5. 簡易ブロック検出 ---
+threshold = 0.8
+blocks = []
+start = None
+for i in range(len(idx)):
+    for j in range(i+1, len(idx)):
+        if r2[i, j] >= threshold:
+            if start is None:
+                start = i
+            end = j
+    if start is not None:
+        blocks.append((start, end))
+        start = None
+
+# --- 6. ブロック情報を DataFrame に保存 ---
+block_list = []
+for i, b in enumerate(blocks):
+    start_idx, end_idx = b
+    block_list.append({
+        "Block_ID": f"B{i+1}",
+        "SNP_start_index": idx[start_idx],
+        "SNP_end_index": idx[end_idx],
+        "Position_start": pos[idx[start_idx]],
+        "Position_end": pos[idx[end_idx]],
+        "Chromosome": chrom_target
+    })
+
+df_blocks = pd.DataFrame(block_list)
+df_blocks.to_csv("haplotype_blocks_with_labels.csv", index=False)
+print("Haplotype block info saved to haplotype_blocks_with_labels.csv")
+print(df_blocks)
+
+# --- 7. LD ヒートマップ描画 + ブロック枠 + ラベル ---
+plt.figure(figsize=(10, 8))
+sns.heatmap(r2, cmap="viridis", square=True)
+plt.title(f"LD heatmap (r²) Chrom{chrom_target}:{start_pos}-{end_pos}", fontsize=14)
+plt.xlabel("SNP index")
+plt.ylabel("SNP index")
+
+ax = plt.gca()
+for i, b in enumerate(blocks):
+    start_idx, end_idx = b
+    # 枠描画
+    rect = Rectangle(
+        (start_idx, start_idx),
+        end_idx - start_idx + 1,
+        end_idx - start_idx + 1,
+        fill=False,
+        edgecolor='red',
+        linewidth=2
+    )
+    ax.add_patch(rect)
+    
+    # ラベル描画
+    mid_x = start_idx + (end_idx - start_idx) / 2
+    mid_y = start_idx + (end_idx - start_idx) / 2
+    ax.text(mid_x, mid_y, f'B{i+1}', color='white', ha='center', va='center', fontsize=10, weight='bold')
+
+plt.show()
